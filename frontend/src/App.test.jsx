@@ -1,7 +1,7 @@
 import React from 'react';
-import {render, screen, waitFor} from '@testing-library/react';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import App from './App';
 import NewMessage from '../components/NewMessage';
@@ -31,8 +31,13 @@ beforeEach(() => {
     });
 });
 
+afterEach(() => {
+    vi.unstubAllEnvs();
+});
+
 describe('App shell', () => {
     it('rewrites the old file-sharing route to root and keeps file mode selected', async () => {
+        vi.stubEnv('VITE_FILE_SHARING_ENABLED', 'true');
         window.history.pushState({}, '', '/secure-file-sharing/');
 
         render(<App />);
@@ -48,6 +53,7 @@ describe('App shell', () => {
     });
 
     it('switches modes on the same page without changing the URL', async () => {
+        vi.stubEnv('VITE_FILE_SHARING_ENABLED', 'true');
         const user = userEvent.setup();
 
         render(<App />);
@@ -61,6 +67,48 @@ describe('App shell', () => {
         expect(window.location.pathname).toBe('/');
         expect(window.sessionStorage.getItem('shareMode')).toBe('file');
     });
+
+    it.each([undefined, 'TRUE'])('opens text mode for the old file route with flag %s', (flag) => {
+        vi.stubEnv('VITE_FILE_SHARING_ENABLED', flag);
+        window.sessionStorage.setItem('shareMode', 'file');
+        window.history.replaceState({}, '', '/secure-file-sharing/');
+        render(<App />);
+
+        expect(screen.getByLabelText(/your secret message/i)).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: /secure file sharing/i})).not.toBeInTheDocument();
+        expect(document.title).toContain('Share Passwords Securely');
+        expect(window.location.pathname).toBe('/');
+    });
+
+    it('does not restore disabled file mode on the home page', () => {
+        vi.stubEnv('VITE_FILE_SHARING_ENABLED', 'false');
+        window.sessionStorage.setItem('shareMode', 'file');
+        render(<App />);
+
+        expect(screen.getByRole('button', {name: 'Text Secret'})).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.queryByRole('button', {name: /secure file sharing/i})).not.toBeInTheDocument();
+    });
+
+    it('explains why a disabled file link will not open without calling the API', () => {
+        vi.stubEnv('VITE_FILE_SHARING_ENABLED', 'false');
+        window.history.replaceState({}, '', `/f/#${'A'.repeat(20)}testId123`);
+        render(<App />);
+
+        expect(screen.getByText('File sharing is disabled on this server.')).toBeInTheDocument();
+        expect(document.title).toContain('File Sharing Disabled');
+        expect(window.location.hash).toBe('');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([['/about/', /small files/i], ['/privacy/', /encrypted file blobs/i]])(
+        'omits file-sharing claims on %s when disabled', (path, fileCopy) => {
+            vi.stubEnv('VITE_FILE_SHARING_ENABLED', 'false');
+            window.history.replaceState({}, '', path);
+            render(<App />);
+
+            expect(screen.queryByText(fileCopy)).not.toBeInTheDocument();
+        },
+    );
 });
 
 describe('NewMessage component', () => {
@@ -125,6 +173,45 @@ describe('NewMessage component', () => {
         const linkInput = await screen.findByLabelText(/secret one-time link/i);
         expect(linkInput.value).toContain('/v/#');
         expect(linkInput.value).toContain('abc123');
+    });
+
+    it('shows a useful error when the server returns 413, even without a JSON body', async () => {
+        const user = userEvent.setup();
+        fetch.mockResolvedValue(new Response('Request Entity Too Large', {status: 413}));
+        render(<NewMessage />);
+        const input = screen.getByLabelText(/your secret message/i);
+        fireEvent.change(input, {target: {value: 'Keep my draft'}});
+        await user.click(screen.getByRole('button', {name: /create secret link/i}));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('This secret is too large.');
+        expect(input).toHaveValue('Keep my draft');
+    });
+
+    it('shows the character limit and will not submit an overlong secret', () => {
+        render(<NewMessage />);
+        const input = screen.getByLabelText(/your secret message/i);
+        const submit = screen.getByRole('button', {name: /create secret link/i});
+        expect(input).toHaveAttribute('maxlength', '32000');
+        fireEvent.change(input, {target: {value: 'a'.repeat(32_000)}});
+        expect(screen.getByText('32,000 / 32,000 characters')).toBeVisible();
+        expect(submit).toBeEnabled();
+        fireEvent.change(input, {target: {value: 'a'.repeat(32_001)}});
+        expect(submit).toBeDisabled();
+        fireEvent.submit(input.form);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('masks the passphrase by default and lets the sender show and hide it', async () => {
+        const user = userEvent.setup();
+        render(<NewMessage />);
+        const passphrase = screen.getByLabelText(/additional passphrase/i);
+        expect(passphrase).toHaveAttribute('type', 'password');
+        await user.type(passphrase, 'shared passphrase');
+        await user.click(screen.getByRole('button', {name: 'Show passphrase'}));
+        expect(passphrase).toHaveAttribute('type', 'text');
+        expect(passphrase).toHaveValue('shared passphrase');
+        await user.click(screen.getByRole('button', {name: 'Hide passphrase'}));
+        expect(passphrase).toHaveAttribute('type', 'password');
     });
 });
 
@@ -217,9 +304,13 @@ describe('ViewSecretMessage component', () => {
 
     it('loads the QR UI on the view page only after the user requests it', async () => {
         const user = userEvent.setup();
-        window.history.pushState({}, '', '/v/#AbCdEfGhIjKlMnOpQr-_testId123');
+        window.history.replaceState({keep: 'state'}, '', '/v/?keep=1#AbCdEfGhIjKlMnOpQr-_testId123');
 
         render(<ViewSecretMessage />);
+
+        expect(location.hash).toBe('');
+        expect(location.search).toBe('?keep=1');
+        expect(history.state).toEqual({keep: 'state'});
 
         expect(screen.queryByLabelText(/secret link qr code/i)).not.toBeInTheDocument();
 

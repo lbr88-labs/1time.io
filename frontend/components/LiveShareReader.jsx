@@ -7,6 +7,7 @@ function readerCloseMessage(reason) {
     case 'expired': return 'This live share has expired. Ask the sender for a new link.';
     case 'delivered': return 'This live share has already ended.';
     case 'reader_left': return 'The reader disconnected. This live share has ended.';
+    case 'shutdown': return 'The server restarted. Ask the sender for a new link.';
     default: return 'The live share connection closed before you received the secret.';
   }
 }

@@ -3,6 +3,8 @@ import {Constants} from '../utils/util';
 import {hashSecretKey} from '../utils/protocol.mjs';
 import {getFile, getFileInfo} from '../utils/fileApi';
 import {decryptFile, downloadFile} from '../utils/fileProtocol';
+import {useLinkKey} from '../utils/linkFragment';
+import PassphraseInput from './PassphraseInput';
 
 function goToShareMode(mode) {
     if (typeof window === 'undefined') {
@@ -20,23 +22,9 @@ export default function ViewSecretFile() {
     const [needSecretKey, setNeedSecretKey] = useState(false);
     const [isWrongKey, setIsWrongKey] = useState(false);
     const [isNoMessage, setIsNoMessage] = useState(false);
-    const [linkKey, setLinkKey] = useState('');
+    const linkKey = useLinkKey('/f/');
     const [shareInfo, setShareInfo] = useState({auditEnabled: false});
     const [auditAcknowledged, setAuditAcknowledged] = useState(false);
-
-    useEffect(() => {
-        if (typeof window !== 'undefined') {
-            const hash = window.location.hash;
-            if (hash && hash.length > 1) {
-                setLinkKey(hash.slice(1));
-                return;
-            }
-            const path = window.location.pathname;
-            if (path.startsWith('/f/')) {
-                setLinkKey(path.slice(3).replace(/\/$/, ''));
-            }
-        }
-    }, []);
 
     useEffect(() => {
         if (!linkKey || linkKey.length <= Constants.randomKeyLen) {
@@ -132,14 +120,12 @@ export default function ViewSecretFile() {
                 {isPreRead && needSecretKey && (
                     <div className="form-field">
                         <label className="form-label" htmlFor="secretKey">Passphrase required</label>
-                        <input
+                        <PassphraseInput
                             autoFocus
-                            className="form-input"
                             id="secretKey"
                             placeholder="Enter the passphrase from the sender"
                             value={secretKey}
                             onChange={handleChange}
-                            type="text"
                         />
                     </div>
                 )}

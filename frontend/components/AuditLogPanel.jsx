@@ -2,6 +2,9 @@ import {useEffect, useState} from 'react';
 import {Constants, hashSecretKey} from '../utils/util';
 import {getAuditLog} from '../utils/fileApi';
 
+const POLL_INTERVAL_MS = 15_000;
+const MAX_POLL_INTERVAL_MS = 120_000;
+
 function formatTimestamp(unixSeconds) {
     if (!unixSeconds) {
         return 'Unknown';
@@ -34,61 +37,86 @@ export default function AuditLogPanel({
     auditLinkKey = '',
     heading = 'Creator audit log',
     emptyState = 'No audit events have been recorded yet.',
-    pollIntervalMs = 5000,
 }) {
     const [status, setStatus] = useState(auditLinkKey ? 'loading' : 'invalid');
     const [auditData, setAuditData] = useState(null);
 
     useEffect(() => {
-        if (!auditLinkKey) {
-            setStatus('invalid');
-            setAuditData(null);
-            return;
-        }
-
         const parsed = parseAuditLinkKey(auditLinkKey);
+        setAuditData(null);
         if (!parsed) {
             setStatus('invalid');
-            setAuditData(null);
             return;
         }
 
-        let mounted = true;
+        setStatus('loading');
+        const {id, kind, auditRandomKey} = parsed;
+        const controller = new AbortController();
+        const {signal} = controller;
+        let auditHashedKey;
+        let timer;
+        let running = false;
+        let delay = POLL_INTERVAL_MS;
+        let nextPoll = Date.now();
 
-        const loadAudit = async () => {
+        function schedule() {
+            if (document.hidden || signal.aborted || running || timer !== undefined) return;
+            const remaining = nextPoll - Date.now();
+            if (remaining <= 0) {
+                void loadAudit();
+                return;
+            }
+            timer = window.setTimeout(() => {
+                timer = undefined;
+                if (!document.hidden) void loadAudit();
+            }, remaining);
+        }
+
+        async function loadAudit() {
+            running = true;
+            let succeeded;
             try {
-                const auditHashedKey = await hashSecretKey(parsed.auditRandomKey);
-                const data = await getAuditLog(parsed.id, parsed.kind, auditHashedKey);
-                if (!mounted) {
-                    return;
-                }
+                auditHashedKey ??= await hashSecretKey(auditRandomKey);
+                if (signal.aborted || document.hidden) return;
+                const data = await getAuditLog(id, kind, auditHashedKey, signal);
+                if (signal.aborted) return;
 
-                if (data.status === 'ok') {
-                    setAuditData(data);
-                    setStatus('ready');
-                    return;
-                }
-
-                setAuditData(null);
-                setStatus(data.status || 'error');
-            } catch (error) {
-                if (mounted) {
+                succeeded = data.status === 'ok';
+                setAuditData(succeeded ? data : null);
+                setStatus(succeeded ? 'ready' : data.status || 'error');
+            } catch {
+                succeeded = false;
+                if (!signal.aborted) {
                     setAuditData(null);
                     setStatus('error');
                 }
+            } finally {
+                running = false;
+                if (!signal.aborted && succeeded !== undefined) {
+                    delay = succeeded ? POLL_INTERVAL_MS : Math.min(delay * 2, MAX_POLL_INTERVAL_MS);
+                    nextPoll = Date.now() + delay;
+                }
+                schedule();
             }
-        };
+        }
 
-        void loadAudit();
-        const intervalId = window.setInterval(() => {
-            void loadAudit();
-        }, pollIntervalMs);
+        function handleVisibilityChange() {
+            if (document.hidden) {
+                window.clearTimeout(timer);
+                timer = undefined;
+            } else {
+                schedule();
+            }
+        }
 
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        schedule();
         return () => {
-            mounted = false;
-            window.clearInterval(intervalId);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.clearTimeout(timer);
+            controller.abort();
         };
-    }, [auditLinkKey, pollIntervalMs]);
+    }, [auditLinkKey]);
 
     if (status === 'loading') {
         return (

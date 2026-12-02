@@ -92,6 +92,6 @@ export function getFileInfo(id) {
     return postJson('fileInfo', {id});
 }
 
-export function getAuditLog(id, kind, auditHashedKey) {
-    return postJson('audit', {id, kind, auditHashedKey});
+export function getAuditLog(id, kind, auditHashedKey, signal) {
+    return postJson('audit', {id, kind, auditHashedKey}, signal);
 }

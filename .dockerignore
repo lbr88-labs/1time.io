@@ -1,5 +1,9 @@
 .git
 bin
+**/.env*
+data/
+**/*.rdb
 frontend/build
+frontend/dist
 frontend/node_modules
 frontend/.next

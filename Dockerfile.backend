@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 WORKDIR /src
 
@@ -10,12 +10,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-w -s" -o /out/1time-api ./backe
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates && mkdir -p /var/lib/1time/files
-
 COPY --from=builder /out/1time-api /usr/local/bin/1time-api
 
 ENV LISTEN_ADDR=0.0.0.0:8080
 ENV FILE_STORAGE_DIR=/var/lib/1time/files
+
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S -g 10001 app \
+    && adduser -S -D -H -u 10001 -G app app \
+    && mkdir -p "$FILE_STORAGE_DIR" \
+    && chown app:app "$FILE_STORAGE_DIR"
+
+USER 10001:10001
 
 EXPOSE 8080
 

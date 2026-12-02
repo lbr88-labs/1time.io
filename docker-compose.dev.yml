@@ -13,6 +13,10 @@ services:
       - "1"
       - --appendonly
       - "no"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
       - --dir
       - /data
       - --dbfilename
@@ -29,9 +33,9 @@ services:
       LISTEN_ADDR: 0.0.0.0:8080
       REDISHOST: redis:6379
       REDISPASS: ""
-      FILE_STORAGE_DIR: /data/files
+      FILE_SHARING_ENABLED: ${FILE_SHARING_ENABLED:-false}
     volumes:
-      - ${DATA_DIR:-./data}:/data
+      - file_storage:/var/lib/1time/files
     depends_on:
       - redis
 
@@ -40,13 +44,18 @@ services:
       context: .
       dockerfile: Dockerfile.web
       args:
-        APP_HOSTNAME: ${APP_HOSTNAME:-1time.io}
+        FILE_SHARING_ENABLED: ${FILE_SHARING_ENABLED:-false}
         SHOW_BLOG: ${SHOW_BLOG:-false}
     restart: unless-stopped
     environment:
-      APP_HOSTNAME: ${APP_HOSTNAME:-1time.io}
+      APP_HOSTNAME: ${APP_HOSTNAME:-127.0.0.1}
       NGINX_PORT: 8080
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-backend:8080}
+      REAL_IP_FROM: ${REAL_IP_FROM-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     depends_on:
       - backend
     ports:
       - "${APP_PORT:-8080}:8080"
+
+volumes:
+  file_storage:

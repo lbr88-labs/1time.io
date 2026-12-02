@@ -1,4 +1,4 @@
-ARG NODE_VERSION=25.9.0
+ARG NODE_VERSION=24.22.3
 ARG ALPINE_VERSION=3.23
 
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine${ALPINE_VERSION} AS builder
@@ -8,8 +8,10 @@ ARG NPM_VERSION=11.12.1
 WORKDIR /src/frontend
 
 ARG SHOW_BLOG=true
+ARG FILE_SHARING_ENABLED=false
 
 ENV VITE_SHOW_BLOG=${SHOW_BLOG}
+ENV VITE_FILE_SHARING_ENABLED=${FILE_SHARING_ENABLED}
 
 RUN npm install -g npm@${NPM_VERSION}
 
@@ -21,17 +23,16 @@ RUN npm run build
 
 FROM nginx:alpine
 
-ARG APP_HOSTNAME=1time.io
-
-ENV APP_HOSTNAME=${APP_HOSTNAME}
+ENV APP_HOSTNAME=1time.io
 ENV NGINX_PORT=8080
+ENV BACKEND_UPSTREAM=backend:8080
+ENV REAL_IP_FROM=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template
-COPY docker/nginx/40-rewrite-site-host.sh /docker-entrypoint.d/40-rewrite-site-host.sh
+COPY docker/nginx/25-real-ip.sh /docker-entrypoint.d/25-real-ip.sh
+COPY docker/nginx/proxy-headers.conf /etc/nginx/snippets/proxy-headers.conf
 COPY configs/nginx/1time-security-headers.conf /etc/nginx/snippets/1time-security-headers.conf
 COPY configs/nginx/1time-security-headers-sensitive.conf /etc/nginx/snippets/1time-security-headers-sensitive.conf
 COPY --from=builder /src/frontend/dist /usr/share/nginx/html
-
-RUN chmod +x /docker-entrypoint.d/40-rewrite-site-host.sh
 
 EXPOSE 8080

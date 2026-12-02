@@ -18,6 +18,7 @@ function senderCloseMessage(reason) {
     case 'reader_left': return 'The reader disconnected before confirming receipt. This live share has ended.';
     case 'sender_left': return 'The sender disconnected. This live share has ended.';
     case 'delivered': return 'This live share has ended.';
+    case 'shutdown': return 'The server restarted. Start a new live share.';
     default: return 'The live share connection closed before delivery was confirmed.';
   }
 }
@@ -229,7 +230,7 @@ export default function LiveShareSender() {
           <div className="form-field">
             <label className="form-label" htmlFor="live-share-secret">Your secret message</label>
             <textarea id="live-share-secret" className="form-textarea" value={secret} maxLength={MAX_SECRET_LENGTH}
-              spellCheck={false} autoCorrect="off" autoCapitalize="off" onChange={event => setSecret(event.target.value)} />
+              spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off" onChange={event => setSecret(event.target.value)} />
           </div>
           <button type="submit" className="btn btn-primary btn-lg" disabled={!secret.length}>Start live share</button>
         </form>

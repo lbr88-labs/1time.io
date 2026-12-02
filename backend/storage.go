@@ -1,53 +1,109 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
+	"net/url"
 	"os"
-	"sync"
+	"strconv"
+	"strings"
 	"time"
 
-	"github.com/go-redis/redis"
+	"github.com/redis/go-redis/v9"
 )
 
-var redisPassword = os.Getenv("REDISPASS")
-var redisHost = os.Getenv("REDISHOST")
-
 const storageIDByteLen = 16
+const storageIDLen = (storageIDByteLen*8 + 5) / 6
 const maxStorageIDAttempts = 5
 const redisTimeout = time.Second * 10
 const fileJanitorInterval = 2 * time.Hour
 
 var errStorageIDCollision = errors.New("failed to generate unique storage id")
+var errStorageContention = errors.New("storage transaction contention")
 
 var redisClient *redis.Client
-var redisOnce sync.Once
 
-func getRedisClient() *redis.Client {
-	redisOnce.Do(func() {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:         redisHost,
-			Password:     redisPassword,
-			DB:           0,
-			ReadTimeout:  redisTimeout,
-			WriteTimeout: redisTimeout,
-		})
-	})
+func redisOptionsFromEnv() (*redis.Options, error) {
+	opts := &redis.Options{
+		DialTimeout:           3 * time.Second,
+		ReadTimeout:           redisTimeout,
+		WriteTimeout:          redisTimeout,
+		ContextTimeoutEnabled: true,
+		// In particular, never replay a write after losing the EXEC response.
+		MaxRetries: -1,
+	}
 
-	return redisClient
+	var host string
+	var useTLS bool
+	if address := os.Getenv("REDIS_URL"); address != "" {
+		u, err := url.Parse(address)
+		if err != nil || u.Hostname() == "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Scheme != "redis" && u.Scheme != "rediss") {
+			return nil, errors.New("invalid REDIS_URL: expected redis:// or rediss:// with host and optional database")
+		}
+		host = u.Hostname()
+		port := u.Port()
+		if port == "" {
+			port = "6379"
+		}
+		opts.Addr = net.JoinHostPort(host, port)
+		opts.Username = u.User.Username()
+		opts.Password, _ = u.User.Password()
+		if u.Path != "" && u.Path != "/" {
+			opts.DB, err = strconv.Atoi(strings.TrimPrefix(u.Path, "/"))
+			if err != nil || opts.DB < 0 {
+				return nil, errors.New("invalid database in REDIS_URL")
+			}
+		}
+		useTLS = u.Scheme == "rediss"
+	} else {
+		opts.Addr = os.Getenv("REDISHOST")
+		opts.Username = os.Getenv("REDISUSER")
+		opts.Password = os.Getenv("REDISPASS")
+		if opts.Addr == "" {
+			opts.Addr = "localhost:6379"
+		}
+		var err error
+		host, _, err = net.SplitHostPort(opts.Addr)
+		if err != nil || host == "" {
+			return nil, errors.New("invalid REDISHOST: expected host:port")
+		}
+		switch os.Getenv("REDIS_TLS") {
+		case "true":
+			useTLS = true
+		case "", "false":
+		default:
+			return nil, errors.New("REDIS_TLS must be true or false")
+		}
+	}
+
+	if useTLS {
+		serverName := os.Getenv("REDIS_TLS_SERVER_NAME")
+		if serverName == "" {
+			serverName = host
+		}
+		opts.TLSConfig = &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
+		// Use DialContext for both TCP and the TLS handshake; the Redis
+		// client's default TLS dialer ignores the request context.
+		dialer := &tls.Dialer{
+			NetDialer: &net.Dialer{Timeout: opts.DialTimeout, KeepAlive: 5 * time.Minute},
+			Config:    opts.TLSConfig,
+		}
+		opts.Dialer = dialer.DialContext
+	}
+	return opts, nil
 }
 
-/*
-store value with uniq key
-return key string(hexademical number)
-error in case of failure
-*/
-func saveToStorage(value interface{}, duration time.Duration) (newKey string, err error) {
-	client := getRedisClient()
+func saveToStorage(ctx context.Context, value []byte, duration time.Duration) (newKey string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 
 	for attempt := 0; attempt < maxStorageIDAttempts; attempt++ {
 		newKey, err = generateStorageID()
@@ -55,14 +111,11 @@ func saveToStorage(value interface{}, duration time.Duration) (newKey string, er
 			return "", err
 		}
 
-		ok, setErr := client.SetNX(getStoreKey(newKey), value, duration).Result()
+		ok, setErr := redisClient.SetNX(ctx, getStoreKey(newKey), value, duration).Result()
 		if setErr != nil {
 			return "", setErr
 		}
 		if ok {
-			if DEBUG {
-				log.Printf("Got new key storage: %v", newKey)
-			}
 			return newKey, nil
 		}
 	}
@@ -70,19 +123,41 @@ func saveToStorage(value interface{}, duration time.Duration) (newKey string, er
 	return "", errStorageIDCollision
 }
 
-// Generates uniq id storageIDByteLen length
 func generateStorageID() (string, error) {
-	randomBytes := make([]byte, storageIDByteLen)
-	if _, err := rand.Read(randomBytes); err != nil {
+	var randomBytes [storageIDByteLen]byte
+	if _, err := rand.Read(randomBytes[:]); err != nil {
 		return "", err
 	}
 
-	return base64.RawURLEncoding.EncodeToString(randomBytes), nil
+	return base64.RawURLEncoding.EncodeToString(randomBytes[:]), nil
 }
 
-/*
-This function constructs key for messages using format like 'messageKey<id>'
-*/
+func validStorageID(id string) bool {
+	if len(id) != storageIDLen {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func validVerifier(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for i := range len(value) {
+		c := value[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func getStoreKey(key string) string {
 	return "messageKey" + key
 }
@@ -91,129 +166,122 @@ func getFileStoreKey(key string) string {
 	return "fileKey" + key
 }
 
-func getMessageInfo(key string) (shareInfo ShareInfo, status string, err error) {
-	value, err := getRedisClient().Get(getStoreKey(key)).Result()
+func getShareInfo(ctx context.Context, key string) (ShareInfo, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	value, err := redisClient.Get(ctx, key).Bytes()
 	if err == redis.Nil {
 		return ShareInfo{}, "no message", nil
 	}
 	if err != nil {
-		return ShareInfo{}, "error", err
+		return ShareInfo{}, "", err
 	}
 
-	var storedMessage StoredMessage
-	if err := json.Unmarshal([]byte(value), &storedMessage); err != nil {
-		return ShareInfo{}, "error", err
+	var info ShareInfo
+	if err := json.Unmarshal(value, &info); err != nil {
+		return ShareInfo{}, "", err
 	}
-
-	return ShareInfo{
-		AuditEnabled: storedMessage.AuditEnabled,
-	}, "ok", nil
+	return info, "ok", nil
 }
 
-func getFileInfo(key string) (shareInfo ShareInfo, status string, err error) {
-	value, err := getRedisClient().Get(getFileStoreKey(key)).Result()
-	if err == redis.Nil {
-		return ShareInfo{}, "no message", nil
-	}
-	if err != nil {
-		return ShareInfo{}, "error", err
-	}
+func consumeShare(ctx context.Context, key, hashedKey string) (storedShare, string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 
-	var storedFile StoredFile
-	if err := json.Unmarshal([]byte(value), &storedFile); err != nil {
-		return ShareInfo{}, "error", err
-	}
-
-	return ShareInfo{
-		AuditEnabled: storedFile.AuditEnabled,
-	}, "ok", nil
-}
-
-func consumeFileMessageFromStorage(key string, hashedKey string) (storedFile StoredFile, status string, finalRead bool, err error) {
-	client := getRedisClient()
-	storeKey := getFileStoreKey(key)
-	status = "no message"
-
-	err = client.Watch(func(tx *redis.Tx) error {
-		value, err := tx.Get(storeKey).Result()
-		if err == redis.Nil {
-			status = "no message"
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		if err := json.Unmarshal([]byte(value), &storedFile); err != nil {
-			return err
-		}
-		storedFile.MaxViews = normalizeMaxViews(storedFile.MaxViews)
-
-		if subtle.ConstantTimeCompare([]byte(storedFile.HashedKey), []byte(hashedKey)) != 1 {
-			status = "wrong key"
-			return nil
-		}
-
-		ttl, err := tx.TTL(storeKey).Result()
-		if err != nil {
-			return err
-		}
-		if ttl <= 0 {
-			storedFile = StoredFile{}
-			status = "no message"
-			return nil
-		}
-
-		nextReadCount := storedFile.ReadCount + 1
-		finalRead = nextReadCount >= storedFile.MaxViews
-
-		_, err = tx.TxPipelined(func(pipe redis.Pipeliner) error {
-			if finalRead {
-				pipe.Del(storeKey)
+	var share storedShare
+	var status string
+	var finalRead bool
+	err := retryWatchConflicts(ctx, func() error {
+		return redisClient.Watch(ctx, func(tx *redis.Tx) error {
+			value, err := tx.Get(ctx, key).Bytes()
+			if err == redis.Nil {
+				share, status, finalRead = storedShare{}, "no message", false
 				return nil
 			}
-
-			storedFile.ReadCount = nextReadCount
-			updatedValue, err := json.Marshal(storedFile)
 			if err != nil {
 				return err
 			}
-			pipe.Set(storeKey, updatedValue, ttl)
+
+			var current storedShare
+			if err := json.Unmarshal(value, &current); err != nil {
+				return err
+			}
+			if subtle.ConstantTimeCompare([]byte(current.HashedKey), []byte(hashedKey)) != 1 {
+				share, status, finalRead = current, "wrong key", false
+				return nil
+			}
+
+			ttl, err := tx.PTTL(ctx, key).Result()
+			if err != nil {
+				return err
+			}
+			if ttl <= 0 {
+				share, status, finalRead = storedShare{}, "no message", false
+				return nil
+			}
+
+			current.ReadCount++
+			final := current.ReadCount >= normalizeMaxViews(current.MaxViews)
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				if final {
+					pipe.Del(ctx, key)
+					return nil
+				}
+				updated, err := json.Marshal(current)
+				if err != nil {
+					return err
+				}
+				pipe.Set(ctx, key, updated, redis.KeepTTL)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			share, status, finalRead = current, "ok", final
 			return nil
-		})
-		if err == redis.TxFailedErr {
-			storedFile = StoredFile{}
-			status = "no message"
-			finalRead = false
-			return nil
-		}
-		if err != nil {
+		}, key)
+	})
+	return share, status, finalRead, err
+}
+
+// Only an explicit WATCH conflict proves that EXEC applied no writes.
+func retryWatchConflicts(ctx context.Context, watch func() error) error {
+	const retryWindow = 500 * time.Millisecond
+	const maxDelay = 40 * time.Millisecond
+	deadline := time.Now().Add(retryWindow)
+	for delay := 5 * time.Millisecond; ; delay = min(delay*2, maxDelay) {
+		if err := watch(); err != redis.TxFailedErr {
 			return err
 		}
-
-		storedFile.ReadCount = nextReadCount
-		status = "ok"
-		return nil
-	}, storeKey)
-
-	return
+		if time.Until(deadline) <= delay {
+			return errStorageContention
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
-func startFileJanitor() {
-	go runFileJanitorLoop()
-}
-
-func runFileJanitorLoop() {
+func runFileJanitorLoop(ctx context.Context) {
 	if err := cleanupExpiredFiles(time.Now().UTC()); err != nil {
-		log.Printf("cleanupExpiredFiles error: %v", err)
+		log.Print("File storage cleanup failed")
 	}
 
 	ticker := time.NewTicker(fileJanitorInterval)
 	defer ticker.Stop()
 
-	for now := range ticker.C {
-		if err := cleanupExpiredFiles(now.UTC()); err != nil {
-			log.Printf("cleanupExpiredFiles error: %v", err)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if err := cleanupExpiredFiles(now.UTC()); err != nil {
+				log.Print("File storage cleanup failed")
+			}
 		}
 	}
 }
@@ -247,74 +315,4 @@ func cleanupExpiredFiles(now time.Time) error {
 	}
 
 	return nil
-}
-
-func consumeMessageFromStorage(key string, hashedKey string) (storedMessage StoredMessage, status string, finalRead bool, err error) {
-	client := getRedisClient()
-	storeKey := getStoreKey(key)
-	status = "no message"
-
-	err = client.Watch(func(tx *redis.Tx) error {
-		value, err := tx.Get(storeKey).Result()
-		if err == redis.Nil {
-			status = "no message"
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		if err := json.Unmarshal([]byte(value), &storedMessage); err != nil {
-			return err
-		}
-		storedMessage.MaxViews = normalizeMaxViews(storedMessage.MaxViews)
-
-		if subtle.ConstantTimeCompare([]byte(storedMessage.HashedKey), []byte(hashedKey)) != 1 {
-			status = "wrong key"
-			return nil
-		}
-
-		ttl, err := tx.TTL(storeKey).Result()
-		if err != nil {
-			return err
-		}
-		if ttl <= 0 {
-			storedMessage = StoredMessage{}
-			status = "no message"
-			return nil
-		}
-
-		nextReadCount := storedMessage.ReadCount + 1
-		finalRead = nextReadCount >= storedMessage.MaxViews
-
-		_, err = tx.TxPipelined(func(pipe redis.Pipeliner) error {
-			if finalRead {
-				pipe.Del(storeKey)
-				return nil
-			}
-
-			storedMessage.ReadCount = nextReadCount
-			updatedValue, err := json.Marshal(storedMessage)
-			if err != nil {
-				return err
-			}
-			pipe.Set(storeKey, updatedValue, ttl)
-			return nil
-		})
-		if err == redis.TxFailedErr {
-			storedMessage = StoredMessage{}
-			status = "no message"
-			finalRead = false
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		storedMessage.ReadCount = nextReadCount
-		status = "ok"
-		return nil
-	}, storeKey)
-
-	return
 }

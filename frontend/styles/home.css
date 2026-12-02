@@ -143,7 +143,15 @@
   margin-top: 2px;
 }
 
-.passphrase-generate-btn {
+.passphrase-field .form-input {
+  min-width: 0;
+}
+
+.passphrase-field .passphrase-action-btn {
+  flex: none;
+}
+
+.passphrase-action-btn {
   border: none;
   background: transparent;
   color: var(--accent);
@@ -153,11 +161,11 @@
   transition: color var(--transition);
 }
 
-.passphrase-generate-btn:hover:not(:disabled) {
+.passphrase-action-btn:hover:not(:disabled) {
   color: var(--accent-hover);
 }
 
-.passphrase-generate-btn:disabled {
+.passphrase-action-btn:disabled {
   opacity: 0.65;
   cursor: wait;
 }
