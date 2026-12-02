@@ -1,11 +1,14 @@
-import {useEffect, useState} from 'react';
+import {lazy, Suspense, useEffect, useState} from 'react';
 import Header from '../components/Header';
 import NewMessage from '../components/NewMessage';
 import SecureFileShare from '../components/SecureFileShare';
+import LiveShareReader from '../components/LiveShareReader';
 import ViewSecretMessage from '../components/ViewSecretMessage';
 import ViewSecretFile from '../components/ViewSecretFile';
 import ViewAuditLog from '../components/ViewAuditLog';
 import {siteHost} from '../utils/siteConfig';
+
+const LiveShareSender = lazy(() => import('../components/LiveShareSender'));
 
 function normalizePath(pathname) {
   if (!pathname || pathname === '/') {
@@ -21,7 +24,7 @@ function getStoredShareMode() {
   }
 
   const storedMode = window.sessionStorage.getItem('shareMode');
-  return storedMode === 'file' || storedMode === 'text' ? storedMode : null;
+  return storedMode === 'file' || storedMode === 'text' || storedMode === 'live' ? storedMode : null;
 }
 
 function resolveInitialShareMode(pathname) {
@@ -63,6 +66,14 @@ function ShareModeNav({active, onChangeMode}) {
       >
         Secure File Sharing
       </button>
+      <button
+        type="button"
+        className={`share-mode-link ${active === 'live' ? 'share-mode-link-active' : ''}`}
+        aria-pressed={active === 'live'}
+        onClick={() => onChangeMode('live')}
+      >
+        Live Share
+      </button>
     </nav>
   );
 }
@@ -71,7 +82,11 @@ function HomePage({shareMode, onChangeMode}) {
   return (
     <div className="share-flow-page">
       <ShareModeNav active={shareMode} onChangeMode={onChangeMode} />
-      {shareMode === 'file' ? <SecureFileShare /> : <NewMessage />}
+      {shareMode === 'live' ? (
+        <Suspense fallback={<p role="status">Loading Live Share…</p>}>
+          <LiveShareSender />
+        </Suspense>
+      ) : shareMode === 'file' ? <SecureFileShare /> : <NewMessage />}
     </div>
   );
 }
@@ -95,6 +110,7 @@ function AboutPage() {
         <ul>
           <li>End-to-end encryption in the browser</li>
           <li>Secrets stay encrypted on the server; the decryption key remains in the URL fragment</li>
+          <li>Live Share stores nothing on the server. Before approving, the sender sees the reader&apos;s IP address, network, country, and browser.</li>
           <li>Optional sender notifications can record access time, country/network details, and browser after the recipient confirms the warning</li>
           <li>Configurable multi-open links help avoid scanner and preview-bot burns</li>
           <li>Optional extra passphrase for the recipient</li>
@@ -130,6 +146,14 @@ function PrivacyPage() {
           <li>No plaintext secrets and no decryption keys</li>
         </ul>
       </div>
+
+      <div className="about-section">
+        <h2>Live Share</h2>
+        <p>
+          Live Share does not store the secret or retain reader details on the server.
+          Before approving, the sender sees the reader&apos;s IP address, network, country, and browser.
+        </p>
+      </div>
     </div>
   );
 }
@@ -151,11 +175,14 @@ function getPageTitle(pathname, shareMode) {
     case '/':
     case '/share-password-securely':
     case '/secure-file-sharing':
+      if (shareMode === 'live') return `Live Share | ${siteHost}`;
       return shareMode === 'file'
         ? `Secure File Sharing | ${siteHost}`
         : `Share Passwords Securely | ${siteHost}`;
     case '/v':
       return `Read Secret | ${siteHost}`;
+    case '/l':
+      return `Live Share | ${siteHost}`;
     case '/f':
       return `Download File | ${siteHost}`;
     case '/a':
@@ -177,6 +204,8 @@ function renderPage(pathname, shareMode, onChangeMode) {
       return <HomePage shareMode={shareMode} onChangeMode={onChangeMode} />;
     case '/v':
       return <ViewSecretMessage />;
+    case '/l':
+      return <LiveShareReader />;
     case '/f':
       return <ViewSecretFile />;
     case '/a':

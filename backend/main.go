@@ -29,6 +29,7 @@ func main() {
 
 	appStats.Start()
 	startFileJanitor()
+	http.HandleFunc("/api/live/ws", liveShareHandler)
 	http.HandleFunc("/api/", apiHandler)
 	log.Fatal(http.ListenAndServe(listenAddr, nil))
 }

@@ -14,6 +14,7 @@ Original project: [shingrus/1time](https://github.com/shingrus/1time)
 - Link creation does not auto-copy to the clipboard
 - Senders can optionally enable recipient-open notifications with a separate audit link
 - Audit-enabled shares can be opened more than once to reduce mail-scanner burns
+- Live share mode relays a secret once, end-to-end encrypted over a WebSocket, from the sender's open tab to a reader the sender approves after comparing a 4-word code; nothing is stored on the server (see `docs/live-share-design.md`)
 - The GitHub workflow publishes fork-owned images to:
   - `ghcr.io/<owner>/1time-backend`
   - `ghcr.io/<owner>/1time-web`
@@ -22,13 +23,15 @@ Original project: [shingrus/1time](https://github.com/shingrus/1time)
 ## Current Routes
 
 - `/`
-  Creates either a text secret or a file share, depending on the selected toggle.
+  Creates a text secret, a file share or a live share, depending on the selected toggle.
 - `/v/#<randomKey><id>`
   Opens a text secret.
 - `/f/#<randomKey><id>`
   Opens a file share.
 - `/a/#<kindPrefix><auditRandomKey><id>`
   Opens the creator-only audit log for a share.
+- `/l/#<linkKey><roomId>`
+  Joins a live share. The sender's tab must still be open.
 - `/secure-file-sharing/`
   Compatibility route. The SPA normalizes this back to `/` and opens file mode.
 - `/share-password-securely/`
@@ -103,7 +106,7 @@ The GitHub Actions workflow in [.github/workflows/docker-publish.yml](.github/wo
 
 Tag behavior:
 
-- Push to `master`: publishes `sha-<12>`, `master`, and `latest`
+- Push to `main`: publishes `sha-<12>`, `main`, and `latest`
 - Push tag `v*`: publishes `sha-<12>`, the version tag, and `latest`
 
 The workflow builds multi-arch images for `linux/amd64` and `linux/arm64`.

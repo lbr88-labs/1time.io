@@ -2,7 +2,10 @@ module 1time
 
 go 1.22
 
-require github.com/Luzifer/go-openssl v1.2.0
+require (
+	github.com/Luzifer/go-openssl v1.2.0
+	github.com/gorilla/websocket v1.5.3
+)
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
