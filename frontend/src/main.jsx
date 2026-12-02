@@ -7,6 +7,7 @@ import '../styles/file-sharing.css';
 import '../styles/link.css';
 import '../styles/view.css';
 import '../styles/about.css';
+import '../styles/live.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

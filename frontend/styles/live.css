@@ -1,0 +1,80 @@
+.live-share {
+  min-width: 0;
+}
+
+.live-link,
+.live-reader-details {
+  margin-block-end: 1rem;
+}
+
+.live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.live-link .live-actions {
+  margin-block: .75rem;
+}
+
+.live-note {
+  color: var(--text-secondary);
+}
+
+.live-qr {
+  display: block;
+  max-width: 100%;
+  padding: .5rem;
+  background: var(--qr-code-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-block: .75rem;
+}
+
+.live-reader-details {
+  background: var(--surface);
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.live-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .25rem .75rem;
+  margin-block: .75rem;
+}
+
+.live-details dt {
+  color: var(--text-secondary);
+}
+
+.live-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-code {
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text);
+  padding: .5rem .75rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.live-verified {
+  color: var(--success);
+}
+
+.live-share .message-panel-header {
+  margin: 0;
+}
+
+.live-copy-status {
+  text-align: center;
+}
