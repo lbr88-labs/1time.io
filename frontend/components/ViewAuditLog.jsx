@@ -1,19 +1,8 @@
-import {useEffect, useState} from 'react';
+import {useLinkKey} from '../utils/linkFragment';
 import AuditLogPanel from './AuditLogPanel';
 
 export default function ViewAuditLog() {
-    const [linkKey, setLinkKey] = useState('');
-
-    useEffect(() => {
-        if (typeof window === 'undefined') {
-            return;
-        }
-
-        const hash = window.location.hash;
-        if (hash && hash.length > 1) {
-            setLinkKey(hash.slice(1));
-        }
-    }, []);
+    const linkKey = useLinkKey();
 
     return (
         <AuditLogPanel

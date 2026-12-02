@@ -1,4 +1,4 @@
-import {lazy, Suspense, useEffect, useState} from 'react';
+import {lazy, Suspense, useEffect, useLayoutEffect, useState} from 'react';
 import Header from '../components/Header';
 import NewMessage from '../components/NewMessage';
 import SecureFileShare from '../components/SecureFileShare';
@@ -6,6 +6,7 @@ import LiveShareReader from '../components/LiveShareReader';
 import ViewSecretMessage from '../components/ViewSecretMessage';
 import ViewSecretFile from '../components/ViewSecretFile';
 import ViewAuditLog from '../components/ViewAuditLog';
+import {scrubLinkFragment} from '../utils/linkFragment';
 import {siteHost} from '../utils/siteConfig';
 
 const LiveShareSender = lazy(() => import('../components/LiveShareSender'));
@@ -27,16 +28,17 @@ function getStoredShareMode() {
   return storedMode === 'file' || storedMode === 'text' || storedMode === 'live' ? storedMode : null;
 }
 
-function resolveInitialShareMode(pathname) {
+function resolveInitialShareMode(pathname, fileSharingEnabled) {
   if (pathname === '/secure-file-sharing') {
-    return 'file';
+    return fileSharingEnabled ? 'file' : 'text';
   }
 
   if (pathname === '/share-password-securely') {
     return 'text';
   }
 
-  return getStoredShareMode() || 'text';
+  const storedMode = getStoredShareMode();
+  return storedMode === 'file' && !fileSharingEnabled ? 'text' : storedMode || 'text';
 }
 
 function persistShareMode(mode) {
@@ -47,7 +49,7 @@ function persistShareMode(mode) {
   window.sessionStorage.setItem('shareMode', mode);
 }
 
-function ShareModeNav({active, onChangeMode}) {
+function ShareModeNav({active, onChangeMode, fileSharingEnabled}) {
   return (
     <nav className="share-mode-nav" aria-label="Choose sharing mode">
       <button
@@ -58,14 +60,16 @@ function ShareModeNav({active, onChangeMode}) {
       >
         Text Secret
       </button>
-      <button
-        type="button"
-        className={`share-mode-link ${active === 'file' ? 'share-mode-link-active' : ''}`}
-        aria-pressed={active === 'file'}
-        onClick={() => onChangeMode('file')}
-      >
-        Secure File Sharing
-      </button>
+      {fileSharingEnabled && (
+        <button
+          type="button"
+          className={`share-mode-link ${active === 'file' ? 'share-mode-link-active' : ''}`}
+          aria-pressed={active === 'file'}
+          onClick={() => onChangeMode('file')}
+        >
+          Secure File Sharing
+        </button>
+      )}
       <button
         type="button"
         className={`share-mode-link ${active === 'live' ? 'share-mode-link-active' : ''}`}
@@ -78,10 +82,10 @@ function ShareModeNav({active, onChangeMode}) {
   );
 }
 
-function HomePage({shareMode, onChangeMode}) {
+function HomePage({shareMode, onChangeMode, fileSharingEnabled}) {
   return (
     <div className="share-flow-page">
-      <ShareModeNav active={shareMode} onChangeMode={onChangeMode} />
+      <ShareModeNav active={shareMode} onChangeMode={onChangeMode} fileSharingEnabled={fileSharingEnabled} />
       {shareMode === 'live' ? (
         <Suspense fallback={<p role="status">Loading Live Share…</p>}>
           <LiveShareSender />
@@ -91,7 +95,7 @@ function HomePage({shareMode, onChangeMode}) {
   );
 }
 
-function AboutPage() {
+function AboutPage({fileSharingEnabled}) {
   return (
     <div className="about-page">
       <h1>About {siteHost}</h1>
@@ -100,7 +104,8 @@ function AboutPage() {
       <div className="about-section">
         <h2>Why {siteHost}?</h2>
         <p>
-          {siteHost} creates encrypted, self-destructing links for passwords, keys, notes, and small files.
+          {siteHost} creates encrypted, self-destructing links for passwords, keys,{' '}
+          {fileSharingEnabled ? 'notes, and small files.' : 'and notes.'}
           The browser encrypts the data before upload and the server never sees the plaintext.
         </p>
       </div>
@@ -121,7 +126,7 @@ function AboutPage() {
   );
 }
 
-function PrivacyPage() {
+function PrivacyPage({fileSharingEnabled}) {
   return (
     <div className="about-page">
       <h1>Privacy Policy</h1>
@@ -130,7 +135,7 @@ function PrivacyPage() {
       <div className="about-section">
         <h2>What we store</h2>
         <ul>
-          <li>Encrypted secrets or encrypted file blobs until they are exhausted or expire</li>
+          <li>Encrypted secrets{fileSharingEnabled ? ' or encrypted file blobs' : ''} until they are exhausted or expire</li>
           <li>Hashed unlock keys and optional hashed audit-link keys</li>
           <li>For audit-enabled links: recipient access events including time, derived country/network details, browser, and outcome</li>
           <li>Standard web server logs for operational security and abuse control</li>
@@ -170,7 +175,18 @@ function NotFoundPage() {
   );
 }
 
-function getPageTitle(pathname, shareMode) {
+function FileSharingDisabledPage() {
+  useLayoutEffect(scrubLinkFragment, []);
+  return (
+    <div className="error-page">
+      <h1>File Sharing Disabled</h1>
+      <p>File sharing is disabled on this server.</p>
+      <a className="btn btn-primary" href="/">Go home</a>
+    </div>
+  );
+}
+
+function getPageTitle(pathname, shareMode, fileSharingEnabled) {
   switch (pathname) {
     case '/':
     case '/share-password-securely':
@@ -184,7 +200,7 @@ function getPageTitle(pathname, shareMode) {
     case '/l':
       return `Live Share | ${siteHost}`;
     case '/f':
-      return `Download File | ${siteHost}`;
+      return `${fileSharingEnabled ? 'Download File' : 'File Sharing Disabled'} | ${siteHost}`;
     case '/a':
       return `Audit Log | ${siteHost}`;
     case '/about':
@@ -196,33 +212,34 @@ function getPageTitle(pathname, shareMode) {
   }
 }
 
-function renderPage(pathname, shareMode, onChangeMode) {
+function renderPage(pathname, shareMode, onChangeMode, fileSharingEnabled) {
   switch (pathname) {
     case '/':
     case '/share-password-securely':
     case '/secure-file-sharing':
-      return <HomePage shareMode={shareMode} onChangeMode={onChangeMode} />;
+      return <HomePage shareMode={shareMode} onChangeMode={onChangeMode} fileSharingEnabled={fileSharingEnabled} />;
     case '/v':
       return <ViewSecretMessage />;
     case '/l':
       return <LiveShareReader />;
     case '/f':
-      return <ViewSecretFile />;
+      return fileSharingEnabled ? <ViewSecretFile /> : <FileSharingDisabledPage />;
     case '/a':
       return <ViewAuditLog />;
     case '/about':
-      return <AboutPage />;
+      return <AboutPage fileSharingEnabled={fileSharingEnabled} />;
     case '/privacy':
-      return <PrivacyPage />;
+      return <PrivacyPage fileSharingEnabled={fileSharingEnabled} />;
     default:
       return <NotFoundPage />;
   }
 }
 
 export default function App() {
+  const fileSharingEnabled = import.meta.env.VITE_FILE_SHARING_ENABLED === 'true';
   const initialPathname = typeof window !== 'undefined' ? normalizePath(window.location.pathname) : '/';
   const [pathname, setPathname] = useState(initialPathname);
-  const [shareMode, setShareMode] = useState(() => resolveInitialShareMode(initialPathname));
+  const [shareMode, setShareMode] = useState(() => resolveInitialShareMode(initialPathname, fileSharingEnabled));
 
   useEffect(() => {
     persistShareMode(shareMode);
@@ -236,14 +253,14 @@ export default function App() {
   }, [pathname]);
 
   useEffect(() => {
-    document.title = getPageTitle(pathname, shareMode);
-  }, [pathname, shareMode]);
+    document.title = getPageTitle(pathname, shareMode, fileSharingEnabled);
+  }, [pathname, shareMode, fileSharingEnabled]);
 
   return (
     <div className="app-layout">
       <Header />
       <main className="app-main">
-        {renderPage(pathname, shareMode, setShareMode)}
+        {renderPage(pathname, shareMode, setShareMode, fileSharingEnabled)}
       </main>
       <footer className="app-footer">
         <p className="app-footer-text">

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -9,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-redis/redis"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -67,12 +68,12 @@ func NewStatsManager() *StatsManager {
 	return &StatsManager{}
 }
 
-func (s *StatsManager) Start() {
-	if err := s.loadOverallStoredCounters(); err != nil {
-		log.Println(err)
+func (s *StatsManager) Start(ctx context.Context) {
+	if err := s.loadOverallStoredCounters(ctx); err != nil {
+		log.Print("Loading overall stats failed")
 	}
 
-	go s.flushLoop()
+	go s.flushLoop(ctx)
 }
 
 func (s *StatsManager) RecordPageHit(page statPageIndex) {
@@ -118,13 +119,15 @@ func (s *StatsManager) GetSnapshot() StatsSnapshot {
 	return snapshot
 }
 
-func (s *StatsManager) loadOverallStoredCounters() error {
-	textTotal, err := getOverallStoredCounterFromRedis(storedCounterText)
+func (s *StatsManager) loadOverallStoredCounters(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	textTotal, err := getOverallStoredCounterFromRedis(ctx, storedCounterText)
 	if err != nil {
 		return err
 	}
 
-	fileTotal, err := getOverallStoredCounterFromRedis(storedCounterFile)
+	fileTotal, err := getOverallStoredCounterFromRedis(ctx, storedCounterFile)
 	if err != nil {
 		return err
 	}
@@ -135,24 +138,29 @@ func (s *StatsManager) loadOverallStoredCounters() error {
 	return nil
 }
 
-func (s *StatsManager) flushLoop() {
+func (s *StatsManager) flushLoop(ctx context.Context) {
 	ticker := time.NewTicker(statsFlushInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		if err := s.FlushPageHits(); err != nil {
-			log.Println(err)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.flushPageHits(ctx); err != nil {
+				log.Print("Flushing page-hit stats failed")
+			}
 		}
 	}
 }
 
-func (s *StatsManager) FlushPageHits() error {
+func (s *StatsManager) flushPageHits(ctx context.Context) error {
 	pageHits, hasPageHits := s.snapshotPageHits()
 	if !hasPageHits {
 		return nil
 	}
 
-	if err := flushPageHitCounters(pageHits, time.Now().UTC()); err != nil {
+	if err := flushPageHitCounters(ctx, pageHits, time.Now().UTC()); err != nil {
 		s.mergePageHits(pageHits)
 		return err
 	}
@@ -235,23 +243,16 @@ func getPageHitDayKey(now time.Time) string {
 	return pageHitDayKeyPrefix + getStatsDay(now)
 }
 
-func incrementStoredSecretCounters(now time.Time) error {
-	return incrementStoredCounter(storedCounterText, now)
-}
-
-func incrementStoredFileCounters(now time.Time) error {
-	return incrementStoredCounter(storedCounterFile, now)
-}
-
-func incrementStoredCounter(kind storedCounterKind, now time.Time) error {
-	client := getRedisClient()
+func incrementStoredCounter(ctx context.Context, kind storedCounterKind, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 	totalKey := getStoredCounterTotalKey(kind)
 	dayKey := getStoredCounterDayKey(kind, now)
 
-	_, err := client.TxPipelined(func(pipe redis.Pipeliner) error {
-		pipe.Incr(totalKey)
-		pipe.Incr(dayKey)
-		pipe.Expire(dayKey, statsHistoryTTL)
+	_, err := redisClient.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Incr(ctx, totalKey)
+		pipe.Incr(ctx, dayKey)
+		pipe.Expire(ctx, dayKey, statsHistoryTTL)
 		return nil
 	})
 	if err != nil {
@@ -267,30 +268,30 @@ func incrementStoredCounter(kind storedCounterKind, now time.Time) error {
 	return nil
 }
 
-func flushPageHitCounters(pageHits pageHitSnapshot, now time.Time) error {
-	client := getRedisClient()
+func flushPageHitCounters(ctx context.Context, pageHits pageHitSnapshot, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 	dayKey := getPageHitDayKey(now)
 
-	_, err := client.TxPipelined(func(pipe redis.Pipeliner) error {
+	_, err := redisClient.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		for page, delta := range pageHits {
 			if delta == 0 {
 				continue
 			}
 
 			pageName := statPageNames[page]
-			pipe.HIncrBy(pageHitTotalKey, pageName, delta)
-			pipe.HIncrBy(dayKey, pageName, delta)
+			pipe.HIncrBy(ctx, pageHitTotalKey, pageName, delta)
+			pipe.HIncrBy(ctx, dayKey, pageName, delta)
 		}
-		pipe.Expire(dayKey, statsHistoryTTL)
+		pipe.Expire(ctx, dayKey, statsHistoryTTL)
 		return nil
 	})
 
 	return err
 }
 
-func getOverallStoredCounterFromRedis(kind storedCounterKind) (int64, error) {
-	client := getRedisClient()
-	total, err := client.Get(getStoredCounterTotalKey(kind)).Int64()
+func getOverallStoredCounterFromRedis(ctx context.Context, kind storedCounterKind) (int64, error) {
+	total, err := redisClient.Get(ctx, getStoredCounterTotalKey(kind)).Int64()
 	if err == redis.Nil {
 		return 0, nil
 	}
@@ -305,8 +306,8 @@ func apiStat(r *http.Request) (responseCode int, response []byte) {
 		Page string `json:"page"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && err != io.EOF {
-		log.Println(err)
+	if err := decodeJSON(r, &payload); err != nil && err != io.EOF {
+		return bodyError(err)
 	}
 
 	if page, ok := getStatPageIndex(payload.Page); ok {

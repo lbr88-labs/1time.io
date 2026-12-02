@@ -60,6 +60,7 @@ validates their fields and sizes, and never interprets payloads.
 | `{"type":"reader_left"}` | sender | The pending reader disconnected; the room accepts a new reader |
 | `{"type":"delivered"}` | sender | Reader acknowledged receipt |
 | `{"type":"closed","reason":"sender_left"\|"expired"\|"delivered"\|"reader_left"}` | both | The room is gone; the server closes the socket |
+| `{"type":"closed","reason":"shutdown"}` | both | The server is shutting down and closes the room; the sender must create a new link |
 | `{"type":"error","code":"not_found"\|"busy"\|"bad_request"\|"capacity"}` | either | Then the server closes the socket |
 
 ### Client to server

@@ -1,5 +1,5 @@
 import {StrictMode} from 'react';
-import {cleanup, render, screen, within} from '@testing-library/react';
+import {act, cleanup, render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import App from './App';
@@ -12,8 +12,16 @@ const plaintext = 'the secret 🔐';
 
 function relay() {
   let room;
+  const shutdown = () => {
+    const {sender, reader} = room;
+    room = undefined;
+    const message = {type: 'closed', reason: 'shutdown'};
+    sender.finish(message);
+    reader.finish(message);
+  };
   return class RelaySocket extends EventTarget {
     static OPEN = 1;
+    static shutdown = shutdown;
     readyState = 0;
 
     constructor(uri) {
@@ -185,4 +193,16 @@ it('keeps Release disabled when the reader has a different fragment key', async 
   expect(await reader.findByText(verificationCode)).toBeInTheDocument();
   expect(await sender.findByText('Link check failed: do not release')).toBeInTheDocument();
   expect(sender.getByRole('button', {name: 'Release'})).toBeDisabled();
+});
+
+it('tells both parties how to recover when the relay shuts down', async () => {
+  const {sender, link} = await startShare();
+  const reader = openReader(link);
+  await reader.findByText(/waiting for the sender to approve/i);
+
+  act(() => WebSocket.shutdown());
+
+  expect(reader.getByRole('alert')).toHaveTextContent('The server restarted. Ask the sender for a new link.');
+  expect(sender.getByRole('alert')).toHaveTextContent('The server restarted. Start a new live share.');
+  expect(sender.queryByLabelText('Live share link')).not.toBeInTheDocument();
 });

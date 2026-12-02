@@ -1,6 +1,9 @@
 import {useState, useEffect} from 'react';
 import {Constants, copyTextToClipboard, decryptSecretMessage, hashSecretKey, postJson} from '../utils/util';
 import {createQrSvg} from '../utils/qr';
+import {useLinkKey} from '../utils/linkFragment';
+import {siteHost, siteUrl} from '../utils/siteConfig';
+import PassphraseInput from './PassphraseInput';
 
 function goToShareMode(mode) {
     if (typeof window === 'undefined') {
@@ -19,28 +22,13 @@ export default function ViewSecretMessage() {
     const [isWrongKey, setIsWrongKey] = useState(false);
     const [isNoMessage, setIsNoMessage] = useState(false);
     const [copied, setCopied] = useState(false);
-    const [linkKey, setLinkKey] = useState("");
+    const linkKey = useLinkKey('/v/');
     const [shareInfo, setShareInfo] = useState({auditEnabled: false});
     const [auditAcknowledged, setAuditAcknowledged] = useState(false);
     const [isQrLoading, setIsQrLoading] = useState(false);
     const [qrSvg, setQrSvg] = useState("");
     const hasSecretMessage = secretMessage.length > 0;
     const isPreRead = !hasSecretMessage && !isNoMessage;
-
-    // Extract the link key from hash or pathname (client-side only)
-    useEffect(() => {
-        if (typeof window !== 'undefined') {
-            const hash = window.location.hash;
-            if (hash && hash.length > 1) {
-                setLinkKey(hash.slice(1));
-                return;
-            }
-            const path = window.location.pathname;
-            if (path.startsWith("/v/")) {
-                setLinkKey(path.slice(3).replace(/\/$/, ''));
-            }
-        }
-    }, []);
 
     useEffect(() => {
         if (!linkKey || linkKey.length <= Constants.randomKeyLen) {
@@ -166,14 +154,12 @@ export default function ViewSecretMessage() {
                 {isPreRead && needSecretKey && (
                     <div className="form-field">
                         <label className="form-label" htmlFor="secretKey">Passphrase required</label>
-                        <input
+                        <PassphraseInput
                             autoFocus
-                            className="form-input"
                             id="secretKey"
                             placeholder="Enter the passphrase from the sender"
                             value={secretKey}
                             onChange={handleChange}
-                            type="text"
                         />
                     </div>
                 )}
@@ -324,8 +310,8 @@ export default function ViewSecretMessage() {
                 )}
             </form>
             <div className="view-powered-by">
-                <a href="https://1time.io" target="_blank" rel="noopener noreferrer">
-                    Powered by <strong>1time.io</strong>
+                <a href={siteUrl} target="_blank" rel="noopener noreferrer">
+                    Powered by <strong>{siteHost}</strong>
                 </a>
                 <span className="view-powered-by-tagline">Secret contents are encrypted in the browser. Audit-enabled links can record country/network details and browser metadata for the sender.</span>
             </div>

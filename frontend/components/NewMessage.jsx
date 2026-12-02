@@ -1,6 +1,10 @@
 import {lazy, Suspense, useState} from "react";
 import {Constants, createSecretLink, MAX_VIEW_OPTIONS, SHARE_DURATION_OPTIONS} from '../utils/util';
 import {generateShortPassphrase} from '../utils/passphrase';
+import PassphraseInput from './PassphraseInput';
+
+const MAX_SECRET_LENGTH = 32_000;
+const MAX_SECRET_LENGTH_LABEL = MAX_SECRET_LENGTH.toLocaleString('en-US');
 
 const ShowNewLink = lazy(() => import('./ShowNewLink'));
 
@@ -21,6 +25,8 @@ export default function NewMessage() {
     const [isLoading, setIsLoading] = useState(false);
     const [isGeneratingPassphrase, setIsGeneratingPassphrase] = useState(false);
     const [shareResult, setShareResult] = useState(null);
+    const [submitError, setSubmitError] = useState('');
+    const canSubmit = secretMessage.length > 0 && secretMessage.length <= MAX_SECRET_LENGTH && !isLoading;
 
     const handleGeneratePassphrase = async () => {
         setIsGeneratingPassphrase(true);
@@ -35,6 +41,8 @@ export default function NewMessage() {
 
     const handleSubmit = async (event) => {
         event.preventDefault();
+        if (!canSubmit) return;
+        setSubmitError('');
         setIsLoading(true);
 
         try {
@@ -45,19 +53,17 @@ export default function NewMessage() {
                 auditEnabled,
             });
 
-            if (result.link) {
-                setSecretMessage("");
-                setSecretKey("");
-                setDuration(Constants.defaultDuration);
-                setMaxViews(1);
-                setAuditEnabled(false);
-                setIsLoading(false);
-                setShareResult(result);
-                return;
-            }
-        } catch (error) {}
-
-        setIsLoading(false);
+            setSecretMessage("");
+            setSecretKey("");
+            setDuration(Constants.defaultDuration);
+            setMaxViews(1);
+            setAuditEnabled(false);
+            setShareResult(result);
+        } catch (error) {
+            setSubmitError(error.status === 413 ? 'This secret is too large.' : 'Could not create the secret link. Please try again.');
+        } finally {
+            setIsLoading(false);
+        }
     };
 
     if (shareResult?.link) {
@@ -84,26 +90,39 @@ export default function NewMessage() {
                     placeholder="Paste a password, API key, private note, or any sensitive text..."
                     rows={5}
                     value={secretMessage}
-                    onChange={(event) => setSecretMessage(event.target.value)}
+                    maxLength={MAX_SECRET_LENGTH}
+                    spellCheck={false}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    aria-describedby="secret-message-length"
+                    onChange={(event) => {
+                        setSecretMessage(event.target.value);
+                        setSubmitError('');
+                    }}
                 />
+                <p id="secret-message-length" className="form-help">
+                    {secretMessage.length.toLocaleString('en-US')} / {MAX_SECRET_LENGTH_LABEL} characters
+                </p>
             </div>
 
             <div className="form-actions share-primary-actions">
                 <button
                     className="btn btn-primary btn-lg"
-                    disabled={secretMessage.length === 0 || isLoading}
+                    disabled={!canSubmit}
                     type="submit"
                 >
                     {!isLoading ? "Create secret link" : "Encrypting..."}
                 </button>
             </div>
+            {submitError && <p className="form-help form-help-error" role="alert">{submitError}</p>}
 
             <div className="options-grid">
                 <div className="form-field" style={{marginBottom: 0}}>
                     <div className="form-label-row">
                         <label className="form-label" htmlFor="secretKey">Additional passphrase</label>
                         <button
-                            className="passphrase-generate-btn"
+                            className="passphrase-action-btn"
                             type="button"
                             onClick={handleGeneratePassphrase}
                             disabled={isGeneratingPassphrase}
@@ -111,13 +130,11 @@ export default function NewMessage() {
                             {isGeneratingPassphrase ? 'Generating...' : 'Generate one'}
                         </button>
                     </div>
-                    <input
-                        className="form-input"
+                    <PassphraseInput
                         id="secretKey"
                         placeholder="Optional extra security"
                         value={secretKey}
                         onChange={(event) => setSecretKey(event.target.value)}
-                        type="text"
                     />
                     <p className="form-help">Recipient will need this to decrypt</p>
                 </div>

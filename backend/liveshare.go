@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -23,8 +24,7 @@ var (
 	liveReadTimeout  = 75 * time.Second
 	liveCloseGrace   = 2 * time.Second
 
-	liveShareHandler = newLiveHub().serveHTTP
-	liveUpgrader     = websocket.Upgrader{}
+	liveUpgrader = websocket.Upgrader{HandshakeTimeout: liveWriteTimeout}
 )
 
 const liveWriteTimeout = 5 * time.Second
@@ -85,9 +85,11 @@ type liveRoom struct {
 
 type liveHub struct {
 	// mu guards the registry, room state, and all enqueues and closes of peer queues.
-	mu    sync.Mutex
-	rooms map[string]*liveRoom
-	perIP map[string]int
+	mu       sync.Mutex
+	rooms    map[string]*liveRoom
+	perIP    map[string]int
+	stopping bool
+	peers    sync.WaitGroup
 
 	ttl          time.Duration
 	readLimit    int64
@@ -110,7 +112,33 @@ func newLiveHub() *liveHub {
 	}
 }
 
+func (h *liveHub) shutdown() <-chan struct{} {
+	h.mu.Lock()
+	h.stopping = true
+	for _, room := range h.rooms {
+		h.closeRoom(room, "shutdown")
+	}
+	h.mu.Unlock()
+
+	drained := make(chan struct{})
+	go func() {
+		h.peers.Wait()
+		close(drained)
+	}()
+	return drained
+}
+
 func (h *liveHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	if h.stopping {
+		h.mu.Unlock()
+		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	h.peers.Add(1)
+	h.mu.Unlock()
+	defer h.peers.Done()
+
 	conn, err := liveUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -166,7 +194,7 @@ func (h *liveHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if role == "reader" && request.Type == "hello" {
-			if !h.readerHello(peer, request.Pub, ip, r.UserAgent()) {
+			if !h.readerHello(r.Context(), peer, request.Pub, ip, r.UserAgent()) {
 				return
 			}
 		} else if !h.relay(peer, request) {
@@ -223,6 +251,10 @@ func (p *livePeer) finish(message liveMessage) {
 func (h *liveHub) admit(peer *livePeer, role, id, ip string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.stopping {
+		peer.finish(liveMessage{Type: "closed", Reason: "shutdown"})
+		return false
+	}
 	switch {
 	case role == "sender" && id == "":
 		if len(h.rooms) >= h.capacity || h.perIP[ip] >= h.roomsPerIP {
@@ -273,7 +305,7 @@ func (h *liveHub) admit(peer *livePeer, role, id, ip string) bool {
 	}
 }
 
-func (h *liveHub) readerHello(peer *livePeer, pub, ip, agent string) bool {
+func (h *liveHub) readerHello(ctx context.Context, peer *livePeer, pub, ip, agent string) bool {
 	h.mu.Lock()
 	room := peer.room
 	if room == nil || room.state != liveAwaitReaderHello {
@@ -285,8 +317,8 @@ func (h *liveHub) readerHello(peer *livePeer, pub, ip, agent string) bool {
 
 	info := &liveReaderInfo{
 		IP:        ip,
-		Network:   resolveClientNetwork(ip),
-		Country:   getPublicNetworkDetails(ip).country,
+		Network:   resolveClientNetwork(ctx, ip),
+		Country:   getPublicNetworkDetails(ctx, ip).country,
 		UserAgent: agent,
 	}
 

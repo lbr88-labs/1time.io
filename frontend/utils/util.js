@@ -84,17 +84,18 @@ export async function createSecretLink(secretMessage, options = {}) {
     };
 }
 
-export async function postJson(path, payload) {
+export async function postJson(path, payload, signal) {
     const response = await fetch(`${Constants.apiBaseUrl}${path}`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
+        signal,
     });
 
     if (!response.ok) {
-        throw new Error(`Request failed with status ${response.status}`);
+        throw Object.assign(new Error(`Request failed with status ${response.status}`), {status: response.status});
     }
 
     return response.json();

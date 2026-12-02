@@ -3,6 +3,7 @@ import {buildAuditLink, buildFileLink, Constants, MAX_VIEW_OPTIONS, SHARE_DURATI
 import {encryptFile} from '../utils/fileProtocol';
 import {saveFile} from '../utils/fileApi';
 import {generateShortPassphrase} from '../utils/passphrase';
+import PassphraseInput from './PassphraseInput';
 
 const ShowNewLink = lazy(() => import('./ShowNewLink'));
 
@@ -269,7 +270,7 @@ export default function SecureFileShare() {
                     <div className="form-label-row">
                         <label className="form-label" htmlFor="secretKey">Additional passphrase</label>
                         <button
-                            className="passphrase-generate-btn"
+                            className="passphrase-action-btn"
                             type="button"
                             onClick={handleGeneratePassphrase}
                             disabled={isGeneratingPassphrase || isLoading}
@@ -277,13 +278,11 @@ export default function SecureFileShare() {
                             {isGeneratingPassphrase ? 'Generating...' : 'Generate one'}
                         </button>
                     </div>
-                    <input
-                        className="form-input"
+                    <PassphraseInput
                         id="secretKey"
                         placeholder="Optional extra security"
                         value={secretKey}
                         onChange={(event) => setSecretKey(event.target.value)}
-                        type="text"
                     />
                     <p className="form-help">Recipient will need this to decrypt</p>
                 </div>

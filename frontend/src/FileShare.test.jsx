@@ -132,15 +132,19 @@ describe('ViewSecretFile component', () => {
     it('asks for a passphrase after a wrong-key response', async () => {
         const user = userEvent.setup();
         const randomKey = 'A'.repeat(Constants.randomKeyLen);
-        window.history.pushState({}, '', `/f/#${randomKey}file123`);
+        window.history.replaceState({keep: 'state'}, '', `/f/?keep=1#${randomKey}file123`);
         fileApiMocks.getFile.mockResolvedValue({status: 'wrong key'});
 
         render(<ViewSecretFile />);
 
+        expect(location.hash).toBe('');
+        expect(location.search).toBe('?keep=1');
+        expect(history.state).toEqual({keep: 'state'});
+
         await user.click(screen.getByRole('button', {name: /download the file/i}));
 
         expect(await screen.findByText(/wrong passphrase/i)).toBeInTheDocument();
-        expect(screen.getByLabelText(/passphrase required/i)).toBeInTheDocument();
+        expect(screen.getByLabelText(/passphrase required/i)).toHaveAttribute('type', 'password');
 
         expect(protocolMocks.hashSecretKey).toHaveBeenCalledWith(randomKey);
         expect(fileApiMocks.getFile).toHaveBeenCalledWith('file123', 'hashed-file-key');

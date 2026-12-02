@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-redis/redis"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -87,17 +87,21 @@ func getAuditEventsKey(kind string, key string) string {
 	return "auditEvents:" + kind + ":" + key
 }
 
-func saveAuditRecord(kind string, key string, record AuditRecord, ttl time.Duration) error {
+func saveAuditRecord(ctx context.Context, kind, key string, record AuditRecord, ttl time.Duration) error {
 	value, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 
-	return getRedisClient().Set(getAuditMetaKey(kind, key), value, ttl).Err()
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	return redisClient.Set(ctx, getAuditMetaKey(kind, key), value, ttl).Err()
 }
 
-func loadAuditRecord(kind string, key string) (AuditRecord, bool, error) {
-	value, err := getRedisClient().Get(getAuditMetaKey(kind, key)).Result()
+func loadAuditRecord(ctx context.Context, kind, key string) (AuditRecord, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	value, err := redisClient.Get(ctx, getAuditMetaKey(kind, key)).Bytes()
 	if err == redis.Nil {
 		return AuditRecord{}, false, nil
 	}
@@ -106,7 +110,7 @@ func loadAuditRecord(kind string, key string) (AuditRecord, bool, error) {
 	}
 
 	var record AuditRecord
-	if err := json.Unmarshal([]byte(value), &record); err != nil {
+	if err := json.Unmarshal(value, &record); err != nil {
 		return AuditRecord{}, false, err
 	}
 
@@ -114,17 +118,18 @@ func loadAuditRecord(kind string, key string) (AuditRecord, bool, error) {
 	return record, true, nil
 }
 
-func appendAuditEvent(kind string, key string, event AuditEvent) error {
-	client := getRedisClient()
+func appendAuditEvent(ctx context.Context, kind, key string, event AuditEvent) error {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 	metaKey := getAuditMetaKey(kind, key)
 	eventsKey := getAuditEventsKey(kind, key)
 
-	ttl, err := client.TTL(metaKey).Result()
-	if err == redis.Nil || ttl <= 0 {
-		return nil
-	}
+	ttl, err := redisClient.TTL(ctx, metaKey).Result()
 	if err != nil {
 		return err
+	}
+	if ttl <= 0 {
+		return nil
 	}
 
 	value, err := json.Marshal(event)
@@ -132,18 +137,20 @@ func appendAuditEvent(kind string, key string, event AuditEvent) error {
 		return err
 	}
 
-	_, err = client.TxPipelined(func(pipe redis.Pipeliner) error {
-		pipe.RPush(eventsKey, value)
-		pipe.LTrim(eventsKey, -maxAuditEvents, -1)
-		pipe.Expire(eventsKey, ttl)
+	_, err = redisClient.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.RPush(ctx, eventsKey, value)
+		pipe.LTrim(ctx, eventsKey, -maxAuditEvents, -1)
+		pipe.Expire(ctx, eventsKey, ttl)
 		return nil
 	})
 
 	return err
 }
 
-func loadAuditEvents(kind string, key string) ([]AuditEvent, error) {
-	values, err := getRedisClient().LRange(getAuditEventsKey(kind, key), 0, -1).Result()
+func loadAuditEvents(ctx context.Context, kind, key string) ([]AuditEvent, error) {
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	values, err := redisClient.LRange(ctx, getAuditEventsKey(kind, key), 0, -1).Result()
 	if err == redis.Nil {
 		return nil, nil
 	}
@@ -163,14 +170,19 @@ func loadAuditEvents(kind string, key string) ([]AuditEvent, error) {
 	return events, nil
 }
 
-func sanitizeAuditEvents(events []AuditEvent) []AuditEvent {
+func sanitizeAuditEvents(ctx context.Context, events []AuditEvent) []AuditEvent {
 	if len(events) == 0 {
 		return nil
 	}
+	// Bound enrichment across the whole response, not once per stored event.
+	ctx, cancel := context.WithTimeout(ctx, networkLookupTimeout+rdapLookupTimeout)
+	defer cancel()
 
 	sanitized := make([]AuditEvent, 0, len(events))
 	for _, event := range events {
-		event.Network, event.Country = enrichAuditEventDisplay(event)
+		if ctx.Err() == nil {
+			event.Network, event.Country = enrichAuditEventDisplay(ctx, event)
+		}
 		event.IP = ""
 		sanitized = append(sanitized, event)
 	}
@@ -225,7 +237,7 @@ func mustParseCIDR(cidr string) *net.IPNet {
 	return network
 }
 
-func resolveClientNetwork(ip string) string {
+func resolveClientNetwork(ctx context.Context, ip string) string {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
 		return "Unknown network"
@@ -249,24 +261,26 @@ func resolveClientNetwork(ip string) string {
 		auditNetworkLabelCache.Delete(cacheKey)
 	}
 
-	label := lookupPublicNetworkLabel(parsedIP)
+	label := lookupPublicNetworkLabel(ctx, parsedIP)
 	if label == "" {
 		label = "Public network"
 	}
 
-	auditNetworkLabelCache.Store(cacheKey, cachedNetworkLabel{
-		value:     label,
-		expiresAt: time.Now().Add(networkCacheTTL),
-	})
+	if ctx.Err() == nil {
+		auditNetworkLabelCache.Store(cacheKey, cachedNetworkLabel{
+			value:     label,
+			expiresAt: time.Now().Add(networkCacheTTL),
+		})
+	}
 
 	return label
 }
 
-func enrichAuditEventDisplay(event AuditEvent) (network string, country string) {
+func enrichAuditEventDisplay(ctx context.Context, event AuditEvent) (network string, country string) {
 	network = event.Network
 	country = event.Country
 
-	details := getPublicNetworkDetails(event.IP)
+	details := getPublicNetworkDetails(ctx, event.IP)
 	if details.network != "" {
 		network = details.network
 	}
@@ -274,13 +288,13 @@ func enrichAuditEventDisplay(event AuditEvent) (network string, country string) 
 		country = details.country
 	}
 	if network == "" {
-		network = resolveClientNetwork(event.IP)
+		network = resolveClientNetwork(ctx, event.IP)
 	}
 
 	return network, country
 }
 
-func getPublicNetworkDetails(ip string) publicNetworkDetails {
+func getPublicNetworkDetails(ctx context.Context, ip string) publicNetworkDetails {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
 		return publicNetworkDetails{}
@@ -304,11 +318,13 @@ func getPublicNetworkDetails(ip string) publicNetworkDetails {
 		auditPublicNetworkDetailsCache.Delete(cacheKey)
 	}
 
-	details := lookupPublicNetworkDetails(parsedIP)
-	auditPublicNetworkDetailsCache.Store(cacheKey, cachedPublicNetworkDetails{
-		details:   details,
-		expiresAt: time.Now().Add(networkCacheTTL),
-	})
+	details := lookupPublicNetworkDetails(ctx, parsedIP)
+	if ctx.Err() == nil {
+		auditPublicNetworkDetailsCache.Store(cacheKey, cachedPublicNetworkDetails{
+			details:   details,
+			expiresAt: time.Now().Add(networkCacheTTL),
+		})
+	}
 
 	return details
 }
@@ -332,8 +348,8 @@ func classifySpecialNetwork(ip net.IP) (string, bool) {
 	}
 }
 
-func lookupPublicNetworkLabel(ip net.IP) string {
-	ctx, cancel := context.WithTimeout(context.Background(), networkLookupTimeout)
+func lookupPublicNetworkLabel(ctx context.Context, ip net.IP) string {
+	ctx, cancel := context.WithTimeout(ctx, networkLookupTimeout)
 	defer cancel()
 
 	names, err := net.DefaultResolver.LookupAddr(ctx, ip.String())
@@ -349,8 +365,8 @@ func lookupPublicNetworkLabel(ip net.IP) string {
 	return name
 }
 
-func lookupPublicNetworkDetails(ip net.IP) publicNetworkDetails {
-	ctx, cancel := context.WithTimeout(context.Background(), rdapLookupTimeout)
+func lookupPublicNetworkDetails(ctx context.Context, ip net.IP) publicNetworkDetails {
+	ctx, cancel := context.WithTimeout(ctx, rdapLookupTimeout)
 	defer cancel()
 
 	requestURL := "https://rdap.org/ip/" + url.PathEscape(ip.String())
@@ -562,7 +578,7 @@ func newAuditEvent(r *http.Request, eventType string) AuditEvent {
 	return AuditEvent{
 		Timestamp: time.Now().UTC().Unix(),
 		IP:        clientIP,
-		Network:   resolveClientNetwork(clientIP),
+		Network:   resolveClientNetwork(r.Context(), clientIP),
 		UserAgent: r.UserAgent(),
 		EventType: eventType,
 	}
