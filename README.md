@@ -106,7 +106,7 @@ The GitHub Actions workflow in [.github/workflows/docker-publish.yml](.github/wo
 
 Tag behavior:
 
-- Push to `master`: publishes `sha-<12>`, `master`, and `latest`
+- Push to `main`: publishes `sha-<12>`, `main`, and `latest`
 - Push tag `v*`: publishes `sha-<12>`, the version tag, and `latest`
 
 The workflow builds multi-arch images for `linux/amd64` and `linux/arm64`.
