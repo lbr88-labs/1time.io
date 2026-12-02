@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -20,6 +21,7 @@ var (
 	liveRoomCapacity = 10_000
 	livePingInterval = 30 * time.Second
 	liveReadTimeout  = 75 * time.Second
+	liveCloseGrace   = 2 * time.Second
 
 	liveShareHandler = newLiveHub().serveHTTP
 	liveUpgrader     = websocket.Upgrader{}
@@ -68,6 +70,8 @@ type livePeer struct {
 	conn *websocket.Conn
 	out  chan liveMessage
 	room *liveRoom
+	// closing is set once the close frame is sent; reads no longer extend the deadline.
+	closing atomic.Bool
 }
 
 type liveRoom struct {
@@ -120,6 +124,16 @@ func (h *liveHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		h.disconnect(peer)
 		<-writerDone
+		// Complete the close handshake: wait briefly for the client's close frame
+		// so proxies flush the final message before the connection drops.
+		if conn.SetReadDeadline(time.Now().Add(liveCloseGrace)) == nil {
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					break
+				}
+			}
+		}
+		conn.Close()
 	}()
 
 	query := r.URL.Query()
@@ -129,7 +143,12 @@ func (h *liveHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn.SetReadLimit(h.readLimit)
-	refreshDeadline := func() error { return conn.SetReadDeadline(time.Now().Add(h.readTimeout)) }
+	refreshDeadline := func() error {
+		if peer.closing.Load() {
+			return nil
+		}
+		return conn.SetReadDeadline(time.Now().Add(h.readTimeout))
+	}
 	conn.SetPongHandler(func(string) error { return refreshDeadline() })
 	if refreshDeadline() != nil {
 		return
@@ -157,7 +176,6 @@ func (h *liveHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *liveHub) write(peer *livePeer) {
-	defer peer.conn.Close()
 	ping := time.NewTicker(h.pingInterval)
 	defer ping.Stop()
 	for {
@@ -165,14 +183,20 @@ func (h *liveHub) write(peer *livePeer) {
 		case message, ok := <-peer.out:
 			deadline := time.Now().Add(liveWriteTimeout)
 			if !ok {
+				// Send the close frame but keep the connection open for the
+				// client's reply; serveHTTP closes it after the grace period.
+				peer.closing.Store(true)
 				peer.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
+				peer.conn.SetReadDeadline(time.Now().Add(liveCloseGrace))
 				return
 			}
 			if peer.conn.SetWriteDeadline(deadline) != nil || peer.conn.WriteJSON(message) != nil {
+				peer.conn.Close()
 				return
 			}
 		case <-ping.C:
 			if peer.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(liveWriteTimeout)) != nil {
+				peer.conn.Close()
 				return
 			}
 		}
